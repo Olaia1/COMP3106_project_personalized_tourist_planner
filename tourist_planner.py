@@ -184,7 +184,8 @@ def plot_route(route, attractions):
 
     m = folium.Map(
         location=[41.3874, 2.1686],
-        zoom_start=13
+        zoom_start=13,
+        tiles="Esri.WorldStreetMap"
     )
 
     coordinates = []
