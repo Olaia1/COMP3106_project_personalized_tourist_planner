@@ -7,6 +7,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+import heapq
+
 ATTRACTIONS_PATH = "input_data/Barcelona_20_Attractions_With_Importance.xlsx"
 TIMES_PATH = "input_data/Barcelona_Times_20_Attractions.xlsx"
 OUTPUT_DIR = "results"
@@ -78,6 +80,25 @@ def make_expansion(scores, visit, travel, budget):
 
     return expand
 
+def heuristic(route, elapsed, scores, visit, budget, order):
+    
+    remaining = budget - elapsed
+    h = 0
+        
+    for i in order:
+        if remaining <= 0:
+            break
+        
+        if i not in route:
+            
+            if visit[i] <= remaining:
+                h += scores[i]
+                remaining -= visit[i]
+            
+            else:
+                h += scores[i] * remaining/visit[i]
+                break
+    return h
 
 def goal_cost(w):
     return (-w[2], w[1])
@@ -124,6 +145,49 @@ def greedy_search(scores, visit, travel, start, budget):
 def dfs_search(scores, visit, travel, start, budget):
     return run_search(merge_dfs, scores, visit, travel, start, budget)
 
+def astar_search(scores, visit, travel, start, budget):
+    t0 = time.perf_counter()
+    nodes = 0
+    best = ((), 0.0, 0.0, 0.0)
+    
+    ratios = scores /visit
+    order = np.argsort(-ratios)
+    
+    if visit[start] <= budget:
+        
+        initial = ((start,), visit[start], scores[start], 0.0)
+        greedy = greedy_search(scores, visit, travel, start, budget)
+        best = (tuple(greedy["route"]), greedy["time"], greedy["score"], 0.0)
+        
+        expand = make_expansion(scores, visit, travel, budget)
+
+        h = heuristic(initial[0], initial[1], scores, visit, budget, order)
+        f = initial[2] + h
+        working_set = [(-f, initial)]
+        
+        while working_set:
+  
+            neg_f, w = heapq.heappop(working_set)
+            f = -neg_f
+            
+            if f < best[2] - 1e-9:
+                break
+            nodes += 1
+            
+            if goal_cost(w) < goal_cost(best):
+                best = w
+            
+            children = expand(w)
+            
+            for child in children:
+                g = child[2]
+                h = heuristic(child[0], child[1], scores, visit, budget, order)
+                f_child = g + h
+                
+                if f_child >= best[2] - 1e-9:
+                    heapq.heappush(working_set, (-f_child, child))
+                        
+    return {"route": list(best[0]), "score": best[2], "time": best[1], "nodes_expanded": nodes, "runtime": time.perf_counter() - t0}
 
 def route_time(route, visit, travel):
     return visit[route[0]] + sum(travel[i, j] + visit[j] for i, j in zip(route, route[1:]))
@@ -138,7 +202,7 @@ def measure_peak_memory(algorithm, scores, visit, travel, start, budget):
 
 
 def run_scenarios(data, profiles, budgets, lambdas, modes, starts=None):
-    algorithms = {"Greedy": greedy_search, "DFS": dfs_search}
+    algorithms = {"Greedy": greedy_search, "DFS": dfs_search, "A*": astar_search}
     memory = {}
     rows = []
 
@@ -148,7 +212,7 @@ def run_scenarios(data, profiles, budgets, lambdas, modes, starts=None):
         visit = attractions["Visiting time (min)"].to_numpy(dtype=float)
 
         for start_name in (starts or names):
-            print(f"{mode} | {start_name}", flush=True)
+            #print(f"{mode} | {start_name}", flush=True)
             start = names.index(start_name)
 
             for budget_name, budget in budgets.items():
@@ -190,12 +254,24 @@ def run_scenarios(data, profiles, budgets, lambdas, modes, starts=None):
 def summarize(results, factor):
     greedy = results[results["algorithm"] == "Greedy"].groupby(factor, sort=False)
     dfs = results[results["algorithm"] == "DFS"].groupby(factor, sort=False)
+    astar = results[results["algorithm"] == "A*"].groupby(factor, sort=False)
+    
     return pd.DataFrame({
         "greedy_mean_gap_pct": greedy["gap_to_best_pct"].mean(),
         "greedy_max_gap_pct": greedy["gap_to_best_pct"].max(),
         "greedy_optimal_pct": greedy["gap_to_best_pct"].apply(lambda g: 100 * (g < 1e-9).mean()),
+        
+        "astar_mean_gap_pct": astar["gap_to_best_pct"].mean(),
+        "astar_max_gap_pct": astar["gap_to_best_pct"].max(),
+        "astar_optimal_pct": astar["gap_to_best_pct"].apply(lambda g: 100 * (g < 1e-9).mean()),
+        
+        "greedy_mean_nodes": greedy["nodes_expanded"].mean(),
         "dfs_mean_nodes": dfs["nodes_expanded"].mean(),
+        "astar_mean_nodes": astar["nodes_expanded"].mean(),
+        
+        "greedy_mean_runtime_s": greedy["runtime_s"].mean(),
         "dfs_mean_runtime_s": dfs["runtime_s"].mean(),
+        "astar_mean_runtime_s": astar["runtime_s"].mean()
     })
 
 
@@ -233,14 +309,14 @@ def plot_results(results, path_stem):
     grouped_bars(axes[0, 1], pivot(greedy, "lam", "mode", "gap_to_best_pct",
                                    LAMBDAS, MODES), palette, "Greedy gap to best score (%)")
     grouped_bars(axes[0, 2], pivot(results, "budget_name", "algorithm", "budget_used_pct",
-                                   budget_order, ["Greedy", "DFS"]), palette[:2],
-                 "Time budget used (%)")
+                               budget_order, ["Greedy", "DFS", "A*"]), palette, "Time budget used (%)")
     grouped_bars(axes[1, 0], pivot(dfs, "budget_name", "mode", "nodes_expanded",
                                    budget_order, MODES), palette, "DFS nodes expanded", log_scale=True)
     grouped_bars(axes[1, 1], pivot(dfs, "budget_name", "mode", "runtime_s",
                                    budget_order, MODES), palette, "DFS runtime (s)", log_scale=True)
     grouped_bars(axes[1, 2], pivot(results, "budget_name", "algorithm", "peak_memory_kb",
-                                   budget_order, ["Greedy", "DFS"]), palette[:2], "Peak memory (KiB)")
+                               budget_order, ["Greedy", "DFS", "A*"]), palette, "Peak memory (KiB)")
+    
     axes[0, 0].set_xlabel("User profile")
     axes[0, 1].set_xlabel("Lambda")
     for ax in axes.ravel()[2:]:
@@ -250,6 +326,55 @@ def plot_results(results, path_stem):
     fig.savefig(f"{path_stem}.png", dpi=300)
     plt.close(fig)
 
+def plot_comparison(results, path_stem):
+
+    palette = ["#0072B2", "#D55E00", "#009E73"]
+    budget_order = list(BUDGETS)
+    algorithms = ["Greedy", "DFS", "A*"]
+
+    # Create a copy of the results
+    data = results.copy()
+
+    # Identify optimal solutions
+    data["optimal_pct"] = 100 * (
+        data["gap_to_best_pct"].abs() < 1e-9
+    )
+
+    def pivot(values):
+        table = data.pivot_table(
+            index="budget_name",
+            columns="algorithm",
+            values=values,
+            aggfunc="mean"
+        )
+        return table.loc[budget_order, algorithms]
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
+
+    # 1. Optimal solutions
+    grouped_bars(axes[0, 0], pivot("optimal_pct"),
+                 palette, "Optimal solutions (%)")
+
+    # 2. Nodes expanded
+    grouped_bars(axes[0, 1], pivot("nodes_expanded"),
+                 palette, "Nodes expanded", log_scale=True)
+
+    # 3. Runtime
+    grouped_bars(axes[1, 0], pivot("runtime_s"),
+                 palette, "Runtime (s)", log_scale=True)
+
+    # 4. Peak memory
+    grouped_bars(axes[1, 1], pivot("peak_memory_kb"),
+                 palette, "Peak memory (KiB)", log_scale=True)
+
+    for ax in axes.ravel():
+        ax.set_xlabel("Time budget")
+
+    fig.tight_layout()
+    fig.savefig(f"{path_stem}.pdf")
+    fig.savefig(f"{path_stem}.png", dpi=300)
+
+    plt.close(fig)
 
 def main():
     data = {mode: load_data(mode=mode) for mode in MODES}
@@ -258,12 +383,18 @@ def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     results.to_csv(os.path.join(OUTPUT_DIR, "results.csv"), index=False)
     plot_results(results, os.path.join(OUTPUT_DIR, "performance"))
+    plot_comparison(results, os.path.join(OUTPUT_DIR, "algorithm_comparison"))
 
     greedy = results[results["algorithm"] == "Greedy"]
+    astar = results[results["algorithm"] == "A*"]
+    
     print(f"\nScenarios: {len(greedy)} | Runs: {len(results)}")
     print(f"Runs exceeding the time budget: {int((~results['within_budget']).sum())}")
     print(f"Greedy optimal in {100 * (greedy['gap_to_best_pct'] < 1e-9).mean():.1f}% of scenarios | "
           f"mean gap {greedy['gap_to_best_pct'].mean():.2f}% | max gap {greedy['gap_to_best_pct'].max():.2f}%")
+
+    print(f"A* optimal in {100 * (astar['gap_to_best_pct'].abs() < 1e-9).mean():.1f}% of scenarios | "
+      f"mean gap {astar['gap_to_best_pct'].mean():.2f}% | max gap {astar['gap_to_best_pct'].max():.2f}%")
 
     for factor in ["profile", "budget_name", "mode", "lam"]:
         print(f"\nBy {factor}")
