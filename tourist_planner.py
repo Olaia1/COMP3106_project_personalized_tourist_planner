@@ -60,7 +60,7 @@ def compute_scores(attractions, preferences, lam=0.5):
     return 100 * interest * (1 - lam + lam * quality)
 
 
-# 3. Search algorithm
+# 3. Search algorithms
 
 def make_expansion(scores, visit, travel, budget):
     n = len(scores)
@@ -88,6 +88,10 @@ def merge_greedy(working_set, children):
         working_set.append(max(children, key=lambda child: child[3]))
     return working_set
 
+def merge_dfs(working_set, children):
+    working_set.extendleft(reversed(children))
+    return working_set
+
 def search(initial, expand, merge):
     working_set = deque([initial])
     best = initial
@@ -112,6 +116,9 @@ def run_search(merge, scores, visit, travel, start, budget):
 
 def greedy_search(scores, visit, travel, start, budget):
     return run_search(merge_greedy, scores, visit, travel, start, budget)
+
+def dfs_search(scores, visit, travel, start, budget):
+    return run_search(merge_dfs, scores, visit, travel, start, budget)
 
 def heuristic(route, elapsed, scores, visit, budget, order):
     
@@ -184,8 +191,7 @@ def plot_route(route, attractions):
 
     m = folium.Map(
         location=[41.3874, 2.1686],
-        zoom_start=13,
-        tiles="Esri.WorldStreetMap"
+        zoom_start=13
     )
 
     coordinates = []
@@ -257,6 +263,17 @@ mode_box = ttk.Combobox(window,
 mode_box.current(1)
 mode_box.pack(pady=5)
 
+tk.Label(window, text="Search algorithm").pack()
+
+algorithm_box = ttk.Combobox(
+    window,
+    values=["Greedy", "DFS", "A*"],
+    state="readonly",
+    width=25
+)
+
+algorithm_box.current(2)
+algorithm_box.pack(pady=5)
 
 tk.Label(window, text="Personal interests (0-5)",
          font=("Arial", 14, "bold")).pack(pady=10)
@@ -320,9 +337,19 @@ def generate_itinerary():
     # Calculate personalized scores
     scores = compute_scores(attractions, preferences, lam)
 
-    # Run A*
-    result = astar_search(scores, visit, travel, start, budget)
+    # Select and run the search algorithm
+    algorithm = algorithm_box.get()
     
+    if algorithm == "Greedy":
+        result = greedy_search(scores, visit, travel, start, budget)
+    
+    elif algorithm == "DFS":
+        result = dfs_search(scores, visit, travel, start, budget)
+    
+    elif algorithm == "A*":
+        result = astar_search(scores, visit, travel, start, budget)
+    
+    print("Algorithm:", algorithm)
     print("Mode:", mode)
     print("Mean travel time:", travel.mean())
     print("Route:", result["route"])
